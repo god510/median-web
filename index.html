@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A股涨跌幅中位数</title>
+<style>
+  :root {
+    --bg: #0f1319;
+    --card: #171d26;
+    --line: #232c38;
+    --text: #e6ebf2;
+    --muted: #8a97a8;
+    --up: #ef4a52;
+    --down: #22a06b;
+    --accent: #4c8dff;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: 32px 16px 48px;
+    background: radial-gradient(1200px 600px at 50% -10%, #18202c 0%, var(--bg) 60%);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    min-height: 100vh;
+  }
+  .wrap { max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 20px; font-weight: 600; margin: 0 0 6px; letter-spacing: .5px; }
+  .sub { color: var(--muted); font-size: 13px; line-height: 1.6; margin: 0 0 22px; }
+  .hero {
+    background: linear-gradient(180deg, #1b2431, var(--card));
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 26px 24px;
+    text-align: center;
+    margin-bottom: 16px;
+  }
+  .hero .label { color: var(--muted); font-size: 13px; margin-bottom: 10px; }
+  .hero .value { font-size: 46px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  .hero .note { margin-top: 10px; font-size: 14px; color: var(--muted); }
+  .hero.up .value { color: var(--up); }
+  .hero.down .value { color: var(--down); }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+  .cell {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 14px 16px;
+  }
+  .cell em { display: block; font-style: normal; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  .cell b { font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .cell b.up { color: var(--up); }
+  .cell b.down { color: var(--down); }
+  .bar { display: flex; height: 8px; border-radius: 99px; overflow: hidden; background: #232c38; margin: 4px 0 20px; }
+  .bar i { display: block; height: 100%; }
+  .bar .up { background: var(--up); }
+  .bar .flat { background: #4a5568; }
+  .bar .down { background: var(--down); }
+  .foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 12px; }
+  button {
+    background: var(--accent);
+    color: #fff;
+    border: 0;
+    border-radius: 10px;
+    padding: 9px 18px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  button:disabled { opacity: .5; cursor: default; }
+  .status { margin-top: 10px; font-size: 12px; color: var(--muted); min-height: 16px; }
+  .err { color: var(--up); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>A股涨跌幅中位数</h1>
+  <p class="sub">统计范围：沪深主板、创业板、科创板 + 北交所全部 A 股（含 ST/*ST），剔除当日停牌无成交标的。数据在你打开页面时实时拉取。</p>
+
+  <div class="hero" id="hero">
+    <div class="label">中位数涨跌幅</div>
+    <div class="value" id="median">--</div>
+    <div class="note" id="note">计算中…</div>
+  </div>
+
+  <div class="grid">
+    <div class="cell"><em>有效标的</em><b id="total">--</b></div>
+    <div class="cell"><em>上涨</em><b class="up" id="up">--</b></div>
+    <div class="cell"><em>下跌</em><b class="down" id="down">--</b></div>
+    <div class="cell"><em>平盘</em><b id="flat">--</b></div>
+    <div class="cell"><em>平均涨跌幅</em><b id="mean">--</b></div>
+    <div class="cell"><em>剔除停牌</em><b id="suspended">--</b></div>
+  </div>
+
+  <div class="bar">
+    <i class="up" id="barUp" style="width:0"></i>
+    <i class="flat" id="barFlat" style="width:0"></i>
+    <i class="down" id="barDown" style="width:0"></i>
+  </div>
+
+  <div class="foot">
+    <span id="stamp">--</span>
+    <button id="refresh">重新统计</button>
+  </div>
+  <div class="status" id="status"></div>
+</div>
+
+<script>
+const BATCH_SIZE = 500;
+const QUOTE_URL = 'https://qt.gtimg.cn/q=';
+const decoder = new TextDecoder('gbk');
+
+const $ = id => document.getElementById(id);
+
+function fmt(v) {
+  return (v > 0 ? '+' : '') + v.toFixed(2) + '%';
+}
+
+function median(sorted) {
+  const n = sorted.length;
+  if (!n) return NaN;
+  const mid = Math.floor(n / 2);
+  return n % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+async function fetchBatch(codes) {
+  const res = await fetch(QUOTE_URL + codes.join(','), { cache: 'no-store' });
+  if (!res.ok) throw new Error('行情接口返回 ' + res.status);
+  return decoder.decode(await res.arrayBuffer());
+}
+
+// 返回 [{volume, pct}]，字段：6=成交量(手) 32=涨跌幅(%)
+function parseQuotes(text) {
+  const rows = [];
+  const re = /v_[a-z]{2}\d{6}="([^"]*)"/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const f = m[1].split('~');
+    if (f.length < 33) continue;
+    const volume = parseFloat(f[6]);
+    const pct = parseFloat(f[32]);
+    if (!Number.isFinite(pct)) continue;
+    rows.push({ volume: Number.isFinite(volume) ? volume : 0, pct });
+  }
+  return rows;
+}
+
+async function run() {
+  const btn = $('refresh');
+  btn.disabled = true;
+  $('status').textContent = '加载股票列表…';
+  $('status').className = 'status';
+
+  try {
+    const res = await fetch('codes.json?t=' + Date.now(), { cache: 'no-store' });
+    if (!res.ok) throw new Error('codes.json 加载失败：' + res.status);
+    const meta = await res.json();
+    const codes = meta.codes || [];
+
+    const batches = [];
+    for (let i = 0; i < codes.length; i += BATCH_SIZE) batches.push(codes.slice(i, i + BATCH_SIZE));
+
+    let done = 0;
+    $('status').textContent = `拉取行情 0/${batches.length}`;
+    const results = await Promise.all(batches.map(async batch => {
+      const rows = parseQuotes(await fetchBatch(batch));
+      done += 1;
+      $('status').textContent = `拉取行情 ${done}/${batches.length}`;
+      return rows;
+    }));
+
+    const rows = results.flat();
+    const valid = rows.filter(r => r.volume > 0).map(r => r.pct).sort((a, b) => a - b);
+    const suspended = rows.length - valid.length;
+    if (!valid.length) throw new Error('未取得有效行情数据');
+
+    const total = valid.length;
+    const up = valid.filter(v => v > 0).length;
+    const down = valid.filter(v => v < 0).length;
+    const flat = total - up - down;
+    const mean = valid.reduce((s, v) => s + v, 0) / total;
+    const med = median(valid);
+
+    $('median').textContent = fmt(med);
+    $('hero').className = 'hero ' + (med > 0 ? 'up' : med < 0 ? 'down' : '');
+    $('note').textContent = med < 0
+      ? `即当日 A 股中位数下跌 ${Math.abs(med).toFixed(2)}%`
+      : (med > 0 ? `即当日 A 股中位数上涨 ${med.toFixed(2)}%` : '当日 A 股中位数持平');
+    $('total').textContent = total + ' 只';
+    $('up').textContent = `${up} 只`;
+    $('down').textContent = `${down} 只`;
+    $('flat').textContent = `${flat} 只`;
+    $('mean').textContent = fmt(mean);
+    $('suspended').textContent = suspended + ' 只';
+
+    $('barUp').style.width = (up / total * 100) + '%';
+    $('barFlat').style.width = (flat / total * 100) + '%';
+    $('barDown').style.width = (down / total * 100) + '%';
+
+    const now = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    $('stamp').textContent = `统计时间 ${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    $('status').textContent = `代码表更新日期 ${meta.updated || '未知'}`;
+  } catch (e) {
+    $('status').className = 'status err';
+    $('status').textContent = '获取失败：' + e.message;
+    if ($('median').textContent === '--') $('note').textContent = '数据获取失败，请稍后重试';
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+$('refresh').addEventListener('click', run);
+run();
+</script>
+</body>
+</html>
