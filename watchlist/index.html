@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>自选股</title>
+<link rel="stylesheet" href="../styles.css">
+</head>
+<body>
+<div class="wrap">
+  <h1>自选股</h1>
+  <nav>
+    <a href="../">市场概览</a>
+    <a href="./" class="active">自选股</a>
+  </nav>
+
+  <div class="addbar">
+    <input id="search" placeholder="输入代码或名称添加，如 601398 / 工商银行" autocomplete="off">
+    <button id="addBtn">添加</button>
+  </div>
+  <div class="suggest" id="suggest"></div>
+
+  <table>
+    <thead>
+      <tr>
+        <th>股票</th>
+        <th>现价</th>
+        <th>涨跌幅</th>
+        <th>股息率</th>
+        <th>每股分红(TTM)</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody id="tbody">
+      <tr><td colspan="6" class="empty">加载中…</td></tr>
+    </tbody>
+  </table>
+
+  <div class="foot">
+    <span id="stamp">--</span>
+    <button id="refresh" class="ghost">刷新行情</button>
+  </div>
+  <div class="status" id="status"></div>
+</div>
+
+<script src="../common.js"></script>
+<script>
+const { fetchQuotes, fmtPct, loadJSON } = window.AStock;
+const $ = id => document.getElementById(id);
+const STORE_KEY = 'ashare-watchlist';
+const DEFAULT_LIST = ['sh600519', 'sh601398', 'sz000001'];
+
+let catalog = [];        // [[symbol, name], ...]
+let dividends = {};      // { "601398": 0.32 }
+let watchlist = [];
+let quotes = {};         // { symbol: {price, pct, volume, name} }
+
+function loadWatchlist() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+    return Array.isArray(saved) ? saved : DEFAULT_LIST.slice();
+  } catch (e) {
+    return DEFAULT_LIST.slice();
+  }
+}
+
+function saveWatchlist() {
+  localStorage.setItem(STORE_KEY, JSON.stringify(watchlist));
+}
+
+function nameOf(symbol) {
+  const hit = catalog.find(s => s[0] === symbol);
+  return hit ? hit[1] : (quotes[symbol] ? quotes[symbol].name : '');
+}
+
+function yieldOf(symbol, price) {
+  const dps = dividends[symbol.slice(2)];
+  if (!dps || !price) return null;
+  return dps / price * 100;
+}
+
+function pctClass(v) {
+  return v > 0 ? 'up' : v < 0 ? 'down' : 'flat';
+}
+
+function render() {
+  const tbody = $('tbody');
+  if (!watchlist.length) {
+    tbody.innerHTML = '<tr><td colspan="6" class="empty">还没有自选股，在上方输入代码或名称添加</td></tr>';
+    return;
+  }
+  tbody.innerHTML = watchlist.map(symbol => {
+    const q = quotes[symbol];
+    const name = nameOf(symbol) || symbol;
+    const code = symbol.slice(2);
+    const price = q ? q.price : null;
+    const pct = q ? q.pct : null;
+    const volume = q ? q.volume : 0;
+    const dps = dividends[code];
+    const dy = q && volume > 0 ? yieldOf(symbol, price) : null;
+    const suspended = q && volume === 0;
+
+    return `<tr>
+      <td>${name}<span class="code">${code}</span>${suspended ? '<span class="tag">停牌</span>' : ''}</td>
+      <td>${price ? price.toFixed(2) : '—'}</td>
+      <td class="${pct === null ? 'flat' : pctClass(pct)}">${pct === null ? '—' : fmtPct(pct)}</td>
+      <td>${dy === null ? '—' : dy.toFixed(2) + '%'}</td>
+      <td>${dps ? dps.toFixed(3) : '—'}</td>
+      <td><button class="ghost" data-del="${symbol}" title="删除">×</button></td>
+    </tr>`;
+  }).join('');
+}
+
+async function refreshQuotes() {
+  if (!watchlist.length) { render(); return; }
+  $('status').className = 'status';
+  $('status').textContent = '拉取行情…';
+  try {
+    const rows = await fetchQuotes(watchlist);
+    quotes = {};
+    rows.forEach(r => { quotes[r.symbol] = r; });
+    render();
+    const now = new Date();
+    const pad = n => String(n).padStart(2, '0');
+    $('stamp').textContent = `行情时间 ${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}`;
+    $('status').textContent = `共 ${watchlist.length} 只，股息率按「近 12 个月每股分红 ÷ 现价」计算`;
+  } catch (e) {
+    $('status').className = 'status err';
+    $('status').textContent = '行情获取失败：' + e.message;
+  }
+}
+
+function addSymbol(symbol) {
+  if (!symbol || watchlist.includes(symbol)) return;
+  watchlist.push(symbol);
+  saveWatchlist();
+  refreshQuotes();
+}
+
+function guessSymbol(code) {
+  const hit = catalog.find(s => s[0].slice(2) === code);
+  if (hit) return hit[0];
+  if (/^6/.test(code)) return 'sh' + code;
+  if (/^[03]/.test(code)) return 'sz' + code;
+  if (/^[489]/.test(code)) return 'bj' + code;
+  return null;
+}
+
+function submitInput() {
+  const raw = $('search').value.trim();
+  if (!raw) return;
+  const tokens = raw.split(/[,，\s]+/).filter(Boolean);
+  let added = 0;
+  tokens.forEach(t => {
+    const symbol = /^\d{6}$/.test(t) ? guessSymbol(t) : (catalog.find(s => s[1] === t) || [])[0];
+    if (symbol && !watchlist.includes(symbol)) { watchlist.push(symbol); added += 1; }
+  });
+  if (added) {
+    saveWatchlist();
+    $('search').value = '';
+    $('suggest').innerHTML = '';
+    refreshQuotes();
+  } else {
+    $('status').className = 'status err';
+    $('status').textContent = '没找到对应股票，或已在自选列表中';
+  }
+}
+
+function renderSuggest(keyword) {
+  const kw = keyword.trim();
+  const box = $('suggest');
+  if (!kw) { box.innerHTML = ''; return; }
+  const hits = catalog.filter(([symbol, name]) =>
+    name.includes(kw) || symbol.slice(2).startsWith(kw)
+  ).slice(0, 8);
+  box.innerHTML = hits.map(([symbol, name]) =>
+    `<div data-add="${symbol}">${name}<span>${symbol.slice(2)}</span></div>`
+  ).join('');
+}
+
+async function init() {
+  try {
+    const [codeMeta, divMeta] = await Promise.all([
+      loadJSON('../codes.json'),
+      loadJSON('../dividends.json')
+    ]);
+    catalog = codeMeta.stocks;
+    dividends = divMeta.dps || {};
+    watchlist = loadWatchlist();
+    await refreshQuotes();
+  } catch (e) {
+    $('status').className = 'status err';
+    $('status').textContent = '初始化失败：' + e.message;
+    $('tbody').innerHTML = `<tr><td colspan="6" class="empty">初始化失败：${e.message}</td></tr>`;
+  }
+}
+
+$('addBtn').addEventListener('click', submitInput);
+$('refresh').addEventListener('click', refreshQuotes);
+$('search').addEventListener('input', e => renderSuggest(e.target.value));
+$('search').addEventListener('keydown', e => { if (e.key === 'Enter') submitInput(); });
+$('suggest').addEventListener('click', e => {
+  const target = e.target.closest('[data-add]');
+  if (!target) return;
+  $('search').value = '';
+  $('suggest').innerHTML = '';
+  addSymbol(target.dataset.add);
+});
+$('tbody').addEventListener('click', e => {
+  const target = e.target.closest('[data-del]');
+  if (!target) return;
+  watchlist = watchlist.filter(s => s !== target.dataset.del);
+  saveWatchlist();
+  render();
+});
+
+init();
+</script>
+</body>
+</html>

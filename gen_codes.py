@@ -1,7 +1,7 @@
 """生成 A 股代码表 codes.json，供网页端批量查询行情使用。
 
 数据来源：新浪财经 hs_a 节点（沪深主板、创业板、科创板、北交所全部 A 股，含 ST）。
-结构：{"updated": "2026-12-18", "count": 5582, "codes": ["sh600000", ...]}
+结构：{"updated": "2026-12-18", "count": 5582, "stocks": [["sh600000", "浦发银行"], ...]}
 """
 
 import datetime
@@ -33,32 +33,32 @@ def fetch_json(url, params, retries=3):
     raise RuntimeError(f"请求失败: {url} -> {last_err}")
 
 
-def fetch_codes():
+def fetch_stocks():
     total = int(fetch_json(BASE + "getHQNodeStockCount", {"node": NODE}))
-    codes = []
+    stocks = []
     page = 1
-    while len(codes) < total:
+    while len(stocks) < total:
         data = fetch_json(
             BASE + "getHQNodeData",
             {"page": page, "num": 100, "sort": "symbol", "asc": 1, "node": NODE, "symbol": ""},
         )
         if not data:
             break
-        codes.extend(item["symbol"] for item in data)
+        stocks.extend([item["symbol"], item["name"]] for item in data)
         page += 1
-    return codes
+    return stocks
 
 
 def main():
-    codes = fetch_codes()
+    stocks = fetch_stocks()
     result = {
         "updated": datetime.date.today().isoformat(),
-        "count": len(codes),
-        "codes": codes,
+        "count": len(stocks),
+        "stocks": stocks,
     }
     with open(OUT_FILE, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, separators=(",", ":"))
-    print(f"已写入 {OUT_FILE}，共 {len(codes)} 只")
+    print(f"已写入 {OUT_FILE}，共 {len(stocks)} 只")
 
 
 if __name__ == "__main__":
